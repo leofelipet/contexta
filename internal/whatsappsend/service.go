@@ -2,6 +2,8 @@ package whatsappsend
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"mime"
@@ -17,7 +19,10 @@ import (
 )
 
 const (
-	MaxTextRunes   = 4096
+	MaxTextRunes = 4096
+	// MaxMediaBytes is the decoded size allowed for send_whatsapp_media content.
+	// shortcut: 10 MiB cap, raise when UAZAPI and the MCP body limit allow larger files.
+	MaxMediaBytes  = 10 << 20
 	maxURLLength   = 2048
 	maxNameRunes   = 255
 	groupJIDSuffix = "@g.us"
@@ -46,11 +51,14 @@ type Result struct {
 	MessageID    string `json:"message_id"`
 	Status       string `json:"status"`
 	PixKey       string `json:"pix_key,omitempty"`
+	MediaBytes   int    `json:"media_bytes,omitempty"`
+	MediaSHA256  string `json:"media_sha256,omitempty"`
 }
 
 type MediaParams struct {
 	Type     string
 	URL      string
+	Content  string
 	DocName  string
 	Caption  string
 	Mentions []string
@@ -161,7 +169,7 @@ func (s *Service) Send(ctx context.Context, recipient, text string, mentions []s
 	return deliver(jid)(s.sender.SendText(ctx, jid, text, mentionsValue))
 }
 
-// SendMedia sends a file that UAZAPI downloads from params.URL, with an optional caption.
+// SendMedia sends a file that UAZAPI downloads from params.URL, or the Base64 bytes in params.Content.
 func (s *Service) SendMedia(ctx context.Context, recipient string, params MediaParams) (Result, error) {
 	jid, err := NormalizeRecipient(recipient)
 	if err != nil {
@@ -171,13 +179,16 @@ func (s *Service) SendMedia(ctx context.Context, recipient string, params MediaP
 	if err != nil {
 		return Result{RecipientJID: jid}, err
 	}
-	if err := validateMedia(params); err != nil {
+	file, size, sum, err := resolveMedia(params)
+	if err != nil {
 		return Result{RecipientJID: jid}, err
 	}
-	return deliver(jid)(s.sender.SendMedia(ctx, uazapi.Media{
-		Number: jid, Type: params.Type, File: params.URL, DocName: params.DocName, Text: params.Caption, Mentions: mentionsValue,
+	result, err := deliver(jid)(s.sender.SendMedia(ctx, uazapi.Media{
+		Number: jid, Type: params.Type, File: file, DocName: params.DocName, Text: params.Caption, Mentions: mentionsValue,
 		Mimetype: mediaMimetype(params.DocName, params.URL),
 	}))
+	result.MediaBytes, result.MediaSHA256 = size, sum
+	return result, err
 }
 
 // SendPix sends WhatsApp's native PIX button; the key is normalized to its canonical form first.
@@ -238,24 +249,59 @@ func mediaMimetype(docName, rawURL string) string {
 	return ""
 }
 
-func validateMedia(params MediaParams) error {
+func resolveMedia(params MediaParams) (file string, size int, sum string, err error) {
 	if !slices.Contains(MediaTypes, params.Type) {
-		return fmt.Errorf("%w: type must be one of %s", ErrInvalidMedia, strings.Join(MediaTypes, ", "))
+		return "", 0, "", fmt.Errorf("%w: type must be one of %s", ErrInvalidMedia, strings.Join(MediaTypes, ", "))
 	}
-	parsed, err := url.Parse(params.URL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || len(params.URL) > maxURLLength {
-		return fmt.Errorf("%w: url must be an http(s) link of at most %d characters", ErrInvalidMedia, maxURLLength)
+	rawURL := strings.TrimSpace(params.URL)
+	content := strings.TrimSpace(params.Content)
+	switch {
+	case rawURL != "" && content != "":
+		return "", 0, "", fmt.Errorf("%w: url and content cannot both be set", ErrInvalidMedia)
+	case content != "":
+		encoded, data, decodeErr := normalizeContent(content)
+		if decodeErr != nil || len(data) == 0 || len(data) > MaxMediaBytes {
+			return "", 0, "", fmt.Errorf("%w: content must be base64 of at most %d bytes", ErrInvalidMedia, MaxMediaBytes)
+		}
+		file, size, sum = encoded, len(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	case rawURL != "":
+		parsed, parseErr := url.Parse(rawURL)
+		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || len(rawURL) > maxURLLength {
+			return "", 0, "", fmt.Errorf("%w: url must be an http(s) link of at most %d characters", ErrInvalidMedia, maxURLLength)
+		}
+		file = rawURL
+	default:
+		return "", 0, "", fmt.Errorf("%w: url or content is required", ErrInvalidMedia)
 	}
 	if params.DocName != "" && (params.Type != "document" || utf8.RuneCountInString(params.DocName) > maxNameRunes) {
-		return fmt.Errorf("%w: doc_name is only for documents, at most %d characters", ErrInvalidMedia, maxNameRunes)
+		return "", 0, "", fmt.Errorf("%w: doc_name is only for documents, at most %d characters", ErrInvalidMedia, maxNameRunes)
 	}
 	if params.Caption != "" {
 		if params.Type == "audio" {
-			return fmt.Errorf("%w: audio does not take a caption", ErrInvalidMedia)
+			return "", 0, "", fmt.Errorf("%w: audio does not take a caption", ErrInvalidMedia)
 		}
-		return ValidateText(params.Caption)
+		if err := ValidateText(params.Caption); err != nil {
+			return "", 0, "", err
+		}
 	}
-	return nil
+	return file, size, sum, nil
+}
+
+func normalizeContent(value string) (string, []byte, error) {
+	if header, rest, ok := strings.Cut(value, ","); ok && strings.HasPrefix(strings.ToLower(header), "data:") && strings.Contains(strings.ToLower(header), ";base64") {
+		value = rest
+	}
+	encoded := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' || r == ' ' {
+			return -1
+		}
+		return r
+	}, value)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		data, err = base64.RawStdEncoding.DecodeString(encoded)
+	}
+	return encoded, data, err
 }
 
 // NormalizePixKey validates key against pixType and returns both in canonical form.

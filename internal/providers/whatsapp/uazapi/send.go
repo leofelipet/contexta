@@ -3,14 +3,18 @@ package uazapi
 import (
 	"context"
 	"net/http"
+	"time"
 )
+
+// shortcut: 60s for large base64 uploads; keep the shared client at 15s.
+const sendMediaTimeout = 60 * time.Second
 
 type SendTextResult struct {
 	MessageID string
 	Status    string
 }
 
-// Media is the /send/media body; File is a URL UAZAPI downloads itself.
+// Media is the /send/media body; File is a URL UAZAPI downloads, or base64 of the file.
 type Media struct {
 	Number   string `json:"number"`
 	Type     string `json:"type"`
@@ -40,7 +44,9 @@ func (c *Client) SendText(ctx context.Context, number, text, mentions string) (S
 }
 
 func (c *Client) SendMedia(ctx context.Context, media Media) (SendTextResult, error) {
-	return c.send(ctx, "/send/media", media)
+	slower := *c
+	slower.http = &http.Client{Timeout: sendMediaTimeout}
+	return slower.send(ctx, "/send/media", media)
 }
 
 func (c *Client) SendPix(ctx context.Context, pix Pix) (SendTextResult, error) {

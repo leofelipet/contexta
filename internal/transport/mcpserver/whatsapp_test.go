@@ -234,6 +234,24 @@ func TestMCPSendWhatsAppMedia(t *testing.T) {
 	}
 }
 
+func TestMCPSendWhatsAppMediaContent(t *testing.T) {
+	t.Parallel()
+	store, sender := &activityStore{}, &recordingWhatsAppSender{}
+	session := connectWhatsApp(t, store, sender)
+	result := callWhatsAppTool(t, session, "send_whatsapp_media", map[string]any{
+		"recipient": "5511999999999", "type": "document", "content": "aGVsbG8=", "doc_name": "a.txt",
+	})
+	if result.IsError || sender.media.File != "aGVsbG8=" || sender.media.DocName != "a.txt" {
+		t.Fatalf("result = %#v, media = %#v", result, sender.media)
+	}
+	record, metadata := store.operationRecord(t, "send_whatsapp_media")
+	if record.Outcome != "sent" || metadata["content_bytes"] != "5" ||
+		metadata["content_sha256"] != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" ||
+		metadata["url"] != "" || metadata["content"] != "" {
+		t.Fatalf("record = %#v, metadata = %#v", record, metadata)
+	}
+}
+
 func TestMCPSendWhatsAppPix(t *testing.T) {
 	t.Parallel()
 	store, sender := &activityStore{}, &recordingWhatsAppSender{}

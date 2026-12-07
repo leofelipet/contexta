@@ -109,7 +109,7 @@ Only mapped lists are imported. A card update creates or updates its linked task
 Three MCP tools send through UAZAPI. There are no REST routes for them.
 
 - `send_whatsapp` (`POST /send/text`): `recipient`, `text` and optional `mentions`.
-- `send_whatsapp_media` (`POST /send/media`): `recipient`, `type` (`document` for any file format, `image`, `video`, `audio`), `url`, optional `doc_name` (documents only), `caption` (not for audio) and `mentions`.
+- `send_whatsapp_media` (`POST /send/media`): `recipient`, `type` (`document` for any file format, `image`, `video`, `audio`), either `url` or `content` (Base64), optional `doc_name` (documents only), `caption` (not for audio) and `mentions`.
 - `send_whatsapp_pix` (`POST /send/pix-button`): WhatsApp's native PIX button. `recipient`, `pix_type` (`CPF`, `CNPJ`, `PHONE`, `EMAIL`, `EVP`), `pix_key` and optional `pix_name`.
 
 Rules shared by all three:
@@ -117,11 +117,11 @@ Rules shared by all three:
 - `recipient`: a phone number in international format (`+`, spaces, `-`, `.` and parentheses are stripped; 8 to 15 digits), a `<digits>@s.whatsapp.net` JID, or a group JID ending in `@g.us` (digits, or the legacy `<creator>-<timestamp>` form). Find groups with `find_conversations`. `@lid`, channels (`@newsletter`), `@broadcast` and any other suffix are rejected.
 - `text` and `caption`: at most 4096 characters, sent byte-for-byte. Content containing `{{` is rejected because UAZAPI would expand `{{placeholders}}` and deliver something other than what was approved.
 - `mentions`: only when the recipient is a group. Either phone numbers (normalized like `recipient`) or exactly `["all"]` to tag every member. Include `@<number>` in the text for the tag to render highlighted.
-- `url`: a public `http(s)` link that UAZAPI downloads itself. Local paths and base64 are not supported. The MIME type is sent explicitly from the `doc_name` or URL extension (common office formats included), so UAZAPI does not depend on the remote server's `Content-Type`; without a known extension UAZAPI detects it.
+- `url` or `content`: exactly one. `url` is a public `http(s)` link that UAZAPI downloads itself. `content` is Base64 file bytes (a `data:` URL is accepted); decoded size is limited to 10 MiB. Local paths are not supported. The MIME type is sent explicitly from the `doc_name` or URL extension (common office formats included), so UAZAPI does not depend on the remote server's `Content-Type`; without a known extension UAZAPI detects it.
 - A failed send returns `whatsapp send failed: <detail>`, with UAZAPI's status and error body (one line, up to 300 characters) or the transport error without the instance URL.
 - `pix_key` is validated and normalized before sending: CPF (11 digits, check digits), CNPJ (14 characters, numeric or the 2026 alphanumeric format, check digits), PHONE (Brazilian, sent as `+55...`), EMAIL (plain address), EVP (UUID, lowercased). The tool returns the normalized `pix_key`.
 
-The tools are annotated as destructive and their descriptions require the user's explicit approval of the recipient and the exact content before every call; any change requires approval again. Every attempt is recorded in activity (`GET /api/v1/activity`, category `mcp`, operation `send_whatsapp`, `send_whatsapp_media` or `send_whatsapp_pix`, entity type `whatsapp_message`) with outcome `sent`, `failed` or `rejected` and metadata holding `recipient_jid`, the exact content (`text`, `mentions`, `url`, `doc_name`, `pix_type`, `pix_key`, `normalized_pix_key`, `pix_name` as applicable), `message_id`, `status` and any `error`. The UAZAPI token is never recorded.
+The tools are annotated as destructive and their descriptions require the user's explicit approval of the recipient and the exact content before every call; any change requires approval again. Every attempt is recorded in activity (`GET /api/v1/activity`, category `mcp`, operation `send_whatsapp`, `send_whatsapp_media` or `send_whatsapp_pix`, entity type `whatsapp_message`) with outcome `sent`, `failed` or `rejected` and metadata holding `recipient_jid`, the exact content (`text`, `mentions`, `url`, `doc_name`, `content_bytes`, `content_sha256`, `pix_type`, `pix_key`, `normalized_pix_key`, `pix_name` as applicable), `message_id`, `status` and any `error`. Base64 file bytes and the UAZAPI token are never recorded.
 
 ## Companies
 

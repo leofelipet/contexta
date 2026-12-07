@@ -2,6 +2,7 @@ package whatsappsend
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -149,11 +150,24 @@ func TestSendMedia(t *testing.T) {
 	if sender.media != want {
 		t.Fatalf("media = %#v", sender.media)
 	}
+	encoded := base64.StdEncoding.EncodeToString([]byte("hello"))
+	contentSender := &fakeSender{}
+	content := MediaParams{Type: "document", Content: "data:application/pdf;base64, " + encoded, DocName: "a.pdf"}
+	result, err := NewService(contentSender).SendMedia(context.Background(), "5511999999999", content)
+	if err != nil || contentSender.media.File != encoded || result.MediaBytes != 5 ||
+		result.MediaSHA256 != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" {
+		t.Fatalf("content result = %#v, error = %v, media = %#v", result, err, contentSender.media)
+	}
 	for _, bad := range []MediaParams{
 		{Type: "sticker", URL: "https://x.test/a.webp"},
 		{Type: "document", URL: "file:///etc/passwd"},
 		{Type: "document", URL: "/tmp/a.pdf"},
 		{Type: "document", URL: "https://"},
+		{Type: "document"},
+		{Type: "document", URL: "https://x.test/a.pdf", Content: encoded},
+		{Type: "document", Content: "%%%"},
+		{Type: "document", Content: "/tmp/a.pdf"},
+		{Type: "document", Content: base64.StdEncoding.EncodeToString(make([]byte, MaxMediaBytes+1))},
 		{Type: "image", URL: "https://x.test/a.jpg", DocName: "a.jpg"},
 		{Type: "audio", URL: "https://x.test/a.mp3", Caption: "oi"},
 		{Type: "image", URL: "https://x.test/a.jpg", Caption: "Oi {{name}}"},

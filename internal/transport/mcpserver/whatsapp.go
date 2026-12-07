@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/leofelipet/contexta/internal/activity"
@@ -22,7 +23,8 @@ const (
 	sendWhatsAppDescription = "Send one WhatsApp text message to one contact or group via UAZAPI. " + whatsAppApproval + whatsAppRecipient +
 		"text: 1-4096 characters, sent exactly as given; {{placeholders}} are rejected. " + whatsAppMentionsDoc + whatsAppDestructive
 	sendWhatsAppMediaDescription = "Send one WhatsApp file (document of any format, image, video or audio) to one contact or group via UAZAPI. " + whatsAppApproval + whatsAppRecipient +
-		"url: public http(s) link that UAZAPI downloads; local paths are not supported. doc_name: file name shown for documents. caption: optional text, same rules as send_whatsapp (not for audio). " +
+		"Pass either url (public http(s) link that UAZAPI downloads) or content (Base64 file bytes, or a data: URL), not both. Local paths are not supported. content is limited to 10 MiB decoded. " +
+		"doc_name: file name shown for documents. caption: optional text, same rules as send_whatsapp (not for audio). " +
 		whatsAppMentionsDoc + whatsAppDestructive
 	sendWhatsAppPixDescription = "Send WhatsApp's native PIX button (recipient sees the receiver name and key, and can pay or copy it) to one contact or group via UAZAPI. " + whatsAppApproval + whatsAppRecipient +
 		"pix_type: CPF, CNPJ, PHONE, EMAIL or EVP (random key). pix_key is validated (CPF/CNPJ check digits, +55 phone, email, UUID) and normalized; show the user the normalized key returned. pix_name: receiver name shown. " +
@@ -47,7 +49,8 @@ type sendWhatsAppInput struct {
 type sendWhatsAppMediaInput struct {
 	Recipient string   `json:"recipient" jsonschema:"Phone number in international format, a <digits>@s.whatsapp.net JID, or a group JID ending in @g.us."`
 	Type      string   `json:"type" jsonschema:"document (any file format), image, video or audio."`
-	URL       string   `json:"url" jsonschema:"Public http(s) link to the file; UAZAPI downloads it."`
+	URL       string   `json:"url,omitempty" jsonschema:"Public http(s) link to the file; UAZAPI downloads it. Mutually exclusive with content."`
+	Content   string   `json:"content,omitempty" jsonschema:"Base64-encoded file bytes, or a data: URL. Mutually exclusive with url. Do not pass a file path. At most 10 MiB decoded."`
 	DocName   string   `json:"doc_name,omitempty" jsonschema:"File name shown to the recipient; documents only."`
 	Caption   string   `json:"caption,omitempty" jsonschema:"Optional caption, up to 4096 characters, no {{. Not for audio."`
 	Mentions  []string `json:"mentions,omitempty" jsonschema:"Groups only: phone numbers to tag, or [\"all\"] to tag every member."`
@@ -80,11 +83,16 @@ func (s *server) sendWhatsApp(ctx context.Context, _ *mcp.CallToolRequest, input
 func (s *server) sendWhatsAppMedia(ctx context.Context, _ *mcp.CallToolRequest, input sendWhatsAppMediaInput) (*mcp.CallToolResult, sendWhatsAppOutput, error) {
 	s.logAccess(ctx, "send_whatsapp_media")
 	result, err := s.whatsapp.SendMedia(ctx, input.Recipient, whatsappsend.MediaParams{
-		Type: input.Type, URL: input.URL, DocName: input.DocName, Caption: input.Caption, Mentions: input.Mentions,
+		Type: input.Type, URL: input.URL, Content: input.Content, DocName: input.DocName, Caption: input.Caption, Mentions: input.Mentions,
 	})
-	output, err := s.finishWhatsAppSend(ctx, "send_whatsapp_media", result, err, map[string]string{
+	metadata := map[string]string{
 		"type": input.Type, "url": input.URL, "doc_name": input.DocName, "text": input.Caption, "mentions": strings.Join(input.Mentions, ","),
-	})
+	}
+	if result.MediaSHA256 != "" {
+		metadata["content_bytes"] = strconv.Itoa(result.MediaBytes)
+		metadata["content_sha256"] = result.MediaSHA256
+	}
+	output, err := s.finishWhatsAppSend(ctx, "send_whatsapp_media", result, err, metadata)
 	return nil, output, err
 }
 
