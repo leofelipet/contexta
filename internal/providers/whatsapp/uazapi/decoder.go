@@ -247,7 +247,7 @@ func selectedMetadata(raw map[string]any) (json.RawMessage, error) {
 	}
 	if content, ok := raw["content"].(map[string]any); ok {
 		safeContent := make(map[string]any)
-		for _, key := range []string{"mimetype", "fileLength", "seconds", "PTT"} {
+		for _, key := range []string{"mimetype", "fileLength", "seconds", "PTT", "fileName", "title"} {
 			if value, ok := content[key]; ok {
 				safeContent[key] = value
 			}

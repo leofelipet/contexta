@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/leofelipet/contexta/internal/activity"
+	"github.com/leofelipet/contexta/internal/providers/whatsapp/uazapi"
 	"github.com/leofelipet/contexta/internal/whatsappsend"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -20,6 +22,8 @@ const (
 	whatsAppMentionsDoc = "mentions (groups only): phone numbers to tag, or [\"all\"] to tag every member; include @<number> in the text for the tag to show highlighted. "
 	whatsAppDestructive = "Destructive: delivers a message to external people and cannot be undone."
 
+	downloadWhatsAppMediaDescription = "Download the file of one stored WhatsApp message (image, document, video, sticker or audio) and return its bytes as Base64 in content. Pass message_id, the Contexta message ID from get_messages or search_messages. " +
+		"Read-only: does not mark the message as read. Files larger than 10 MiB are refused; the file is fetched live from UAZAPI, so old media may no longer be available."
 	sendWhatsAppDescription = "Send one WhatsApp text message to one contact or group via UAZAPI. " + whatsAppApproval + whatsAppRecipient +
 		"text: 1-4096 characters, sent exactly as given; {{placeholders}} are rejected. " + whatsAppMentionsDoc + whatsAppDestructive
 	sendWhatsAppMediaDescription = "Send one WhatsApp file (document of any format, image, video or audio) to one contact or group via UAZAPI. " + whatsAppApproval + whatsAppRecipient +
@@ -35,6 +39,7 @@ func (s *server) addWhatsAppTools(mcpServer *mcp.Server) {
 	if s.whatsapp == nil {
 		return
 	}
+	mcp.AddTool(mcpServer, openWorldReadTool("download_whatsapp_media", downloadWhatsAppMediaDescription), s.downloadWhatsAppMedia)
 	mcp.AddTool(mcpServer, destructiveOpenWorldTool("send_whatsapp", sendWhatsAppDescription), s.sendWhatsApp)
 	mcp.AddTool(mcpServer, destructiveOpenWorldTool("send_whatsapp_media", sendWhatsAppMediaDescription), s.sendWhatsAppMedia)
 	mcp.AddTool(mcpServer, destructiveOpenWorldTool("send_whatsapp_pix", sendWhatsAppPixDescription), s.sendWhatsAppPix)
@@ -150,4 +155,42 @@ func (s *server) recordWhatsAppSend(ctx context.Context, operation string, resul
 	if recordErr := s.store.RecordActivity(ctx, record); recordErr != nil {
 		s.logger.Error("activity recording failed", "category", "mcp", "operation", operation, "error", recordErr)
 	}
+}
+
+// maxDownloadBytes keeps the Base64 reply within the MCP body limit.
+const maxDownloadBytes = 10 << 20
+
+type downloadWhatsAppMediaInput struct {
+	MessageID string `json:"message_id" jsonschema:"Contexta message ID (from get_messages or search_messages), not the WhatsApp provider ID."`
+}
+
+type downloadWhatsAppMediaOutput struct {
+	MIMEType string `json:"mime_type"`
+	FileName string `json:"file_name,omitempty"`
+	Size     int    `json:"size"`
+	Content  string `json:"content" jsonschema:"Base64-encoded file bytes."`
+}
+
+func (s *server) downloadWhatsAppMedia(ctx context.Context, _ *mcp.CallToolRequest, input downloadWhatsAppMediaInput) (*mcp.CallToolResult, downloadWhatsAppMediaOutput, error) {
+	s.logAccess(ctx, "download_whatsapp_media")
+	message, err := s.store.GetMessage(ctx, input.MessageID)
+	if err != nil {
+		s.logError(ctx, "download_whatsapp_media", err)
+		return nil, downloadWhatsAppMediaOutput{}, safeToolError(err)
+	}
+	if message.ProviderMessageID == "" {
+		return nil, downloadWhatsAppMediaOutput{}, errors.New("message has no media")
+	}
+	media, err := s.whatsapp.Download(ctx, message.ProviderMessageID, maxDownloadBytes)
+	if err != nil {
+		s.logError(ctx, "download_whatsapp_media", err)
+		if errors.Is(err, uazapi.ErrMediaTooLarge) {
+			return nil, downloadWhatsAppMediaOutput{}, errors.New("media exceeds the 10 MiB limit")
+		}
+		return nil, downloadWhatsAppMediaOutput{}, errors.New("could not download media")
+	}
+	return nil, downloadWhatsAppMediaOutput{
+		MIMEType: media.MIMEType, FileName: media.FileName, Size: len(media.Data),
+		Content: base64.StdEncoding.EncodeToString(media.Data),
+	}, nil
 }

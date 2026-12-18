@@ -62,6 +62,10 @@ func (f *fakeSender) SendPix(_ context.Context, pix uazapi.Pix) (uazapi.SendText
 	return uazapi.SendTextResult{MessageID: "msg-1", Status: "Pending"}, f.err
 }
 
+func (f *fakeSender) DownloadMedia(context.Context, string, int64) (uazapi.MediaDownload, error) {
+	return uazapi.MediaDownload{}, f.err
+}
+
 func TestSendRejectsWithoutCallingSender(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

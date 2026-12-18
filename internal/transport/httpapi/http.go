@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,7 @@ type UAZAPIClient interface {
 	Status(context.Context) (uazapi.InstanceStatus, error)
 	Webhooks(context.Context) ([]uazapi.Webhook, error)
 	ConfigureWebhook(context.Context, string) error
+	DownloadMedia(context.Context, string, int64) (uazapi.MediaDownload, error)
 }
 
 type Options struct {
@@ -181,6 +183,7 @@ func New(options Options) http.Handler {
 	api.HandleFunc("POST /api/v1/messages/acknowledge", handler.acknowledgeMessages)
 	api.HandleFunc("GET /api/v1/messages/{id}", handler.getMessage)
 	api.HandleFunc("GET /api/v1/messages/{id}/around", handler.messagesAround)
+	api.HandleFunc("GET /api/v1/messages/{id}/media", handler.messageMedia)
 	api.HandleFunc("GET /api/v1/dashboard", handler.dashboard)
 	api.HandleFunc("GET /api/v1/system", handler.system)
 	api.HandleFunc("GET /api/v1/denylist", handler.listDenylist)
@@ -557,6 +560,57 @@ func (h *handler) getMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, message)
+}
+
+// maxMediaBytes caps a proxied WhatsApp file; the whole file is buffered in memory.
+// shortcut: 25 MiB buffered, stream or raise the cap if larger files are needed.
+const maxMediaBytes = 25 << 20
+
+func (h *handler) messageMedia(w http.ResponseWriter, r *http.Request) {
+	if h.uazapi == nil {
+		writeError(w, http.StatusServiceUnavailable, "UAZAPI is not configured")
+		return
+	}
+	message, err := h.store.GetMessage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.handleStoreError(w, err)
+		return
+	}
+	if message.ProviderMessageID == "" {
+		writeError(w, http.StatusNotFound, "message has no media")
+		return
+	}
+	media, err := h.uazapi.DownloadMedia(r.Context(), message.ProviderMessageID, maxMediaBytes)
+	if err != nil {
+		h.logger.Error("download whatsapp media", "error", err)
+		writeError(w, http.StatusBadGateway, "could not download media")
+		return
+	}
+	name := mediaFileName(media)
+	w.Header().Set("Content-Type", media.MIMEType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(media.Data)))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(dispositionFor(media.MIMEType), map[string]string{"filename": name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = w.Write(media.Data)
+}
+
+// dispositionFor shows images inline and forces everything else to download.
+func dispositionFor(mimeType string) string {
+	if strings.HasPrefix(mimeType, "image/") && mimeType != "image/svg+xml" {
+		return "inline"
+	}
+	return "attachment"
+}
+
+func mediaFileName(media uazapi.MediaDownload) string {
+	if name := path.Base(strings.ReplaceAll(media.FileName, "\\", "/")); name != "" && name != "." && name != "/" {
+		return name
+	}
+	if extensions, _ := mime.ExtensionsByType(media.MIMEType); len(extensions) > 0 {
+		return "arquivo" + extensions[0]
+	}
+	return "arquivo"
 }
 
 func (h *handler) messagesAround(w http.ResponseWriter, r *http.Request) {

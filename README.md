@@ -123,6 +123,10 @@ Rules shared by all three:
 
 The tools are annotated as destructive and their descriptions require the user's explicit approval of the recipient and the exact content before every call; any change requires approval again. Every attempt is recorded in activity (`GET /api/v1/activity`, category `mcp`, operation `send_whatsapp`, `send_whatsapp_media` or `send_whatsapp_pix`, entity type `whatsapp_message`) with outcome `sent`, `failed` or `rejected` and metadata holding `recipient_jid`, the exact content (`text`, `mentions`, `url`, `doc_name`, `content_bytes`, `content_sha256`, `pix_type`, `pix_key`, `normalized_pix_key`, `pix_name` as applicable), `message_id`, `status` and any `error`. Base64 file bytes and the UAZAPI token are never recorded.
 
+## Downloading WhatsApp media
+
+`GET /api/v1/messages/{id}/media` and the read-only MCP tool `download_whatsapp_media` fetch the file of a stored message (image, document, video, sticker, audio) from UAZAPI on demand; nothing is stored in Contexta, so media UAZAPI no longer holds cannot be downloaded. The REST route streams the file (up to 25 MiB; images inline, everything else as an attachment). The MCP tool takes the Contexta `message_id` and returns `mime_type`, `file_name`, `size` and Base64 `content`, up to 10 MiB.
+
 ## Companies
 
 Companies group tasks, recurring schedules, WhatsApp contacts, conversations, and memories. A company has a unique name (case-insensitive), free-text notes, standing `rules`, and `links` (`[{label,url}]`, http/https only). Each task, schedule, contact, conversation, and memory links to at most one company through `company_id`.
@@ -193,6 +197,7 @@ GET /api/v1/messages/unread
 POST /api/v1/messages/acknowledge
 GET /api/v1/messages/{id}
 GET /api/v1/messages/{id}/around
+GET /api/v1/messages/{id}/media
 GET /api/v1/dashboard
 GET /api/v1/integrations/uazapi
 POST /api/v1/integrations/uazapi/configure-webhook
@@ -259,6 +264,7 @@ find_conversations
 get_conversation
 get_messages
 get_messages_around
+download_whatsapp_media
 list_contacts
 get_contact
 list_companies

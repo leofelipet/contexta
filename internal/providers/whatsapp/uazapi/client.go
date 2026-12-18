@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -69,7 +70,17 @@ func (c *Client) ConfigureWebhook(ctx context.Context, callbackURL string) error
 	return c.do(ctx, http.MethodPost, "/webhook", payload, nil)
 }
 
-func (c *Client) DownloadAudio(ctx context.Context, messageID string, maxBytes int64) (transcription.Audio, error) {
+var ErrMediaTooLarge = errors.New("UAZAPI media exceeds size limit")
+
+// MediaDownload is a message attachment fetched from UAZAPI.
+type MediaDownload struct {
+	Data     []byte
+	MIMEType string
+	FileName string // provider-supplied name; empty when UAZAPI does not send one
+}
+
+// DownloadMedia fetches the file of any media message (image, document, video, audio).
+func (c *Client) DownloadMedia(ctx context.Context, messageID string, maxBytes int64) (MediaDownload, error) {
 	body := map[string]any{
 		"id": messageID, "return_base64": true, "return_link": false,
 		"generate_mp3": false, "transcribe": false,
@@ -77,13 +88,14 @@ func (c *Client) DownloadAudio(ctx context.Context, messageID string, maxBytes i
 	var response struct {
 		Base64Data string `json:"base64Data"`
 		MIMEType   string `json:"mimetype"`
+		FileName   string `json:"fileName"`
 	}
 	if err := c.doLimit(ctx, http.MethodPost, "/message/download", body, &response, maxBytes*2); err != nil {
-		return transcription.Audio{}, err
+		return MediaDownload{}, err
 	}
 	mediaType, _, err := mime.ParseMediaType(response.MIMEType)
-	if err != nil || !strings.HasPrefix(strings.ToLower(mediaType), "audio/") {
-		return transcription.Audio{}, fmt.Errorf("UAZAPI returned non-audio media")
+	if err != nil {
+		return MediaDownload{}, fmt.Errorf("UAZAPI returned no valid media type")
 	}
 	encoded := response.Base64Data
 	if index := strings.IndexByte(encoded, ','); strings.HasPrefix(encoded, "data:") && index >= 0 {
@@ -91,12 +103,23 @@ func (c *Client) DownloadAudio(ctx context.Context, messageID string, maxBytes i
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return transcription.Audio{}, fmt.Errorf("decode UAZAPI audio: %w", err)
+		return MediaDownload{}, fmt.Errorf("decode UAZAPI media: %w", err)
 	}
 	if int64(len(data)) > maxBytes {
-		return transcription.Audio{}, fmt.Errorf("UAZAPI audio exceeds size limit")
+		return MediaDownload{}, ErrMediaTooLarge
 	}
-	return transcription.Audio{Data: data, MIMEType: mediaType, FileName: audioFileName(mediaType)}, nil
+	return MediaDownload{Data: data, MIMEType: mediaType, FileName: response.FileName}, nil
+}
+
+func (c *Client) DownloadAudio(ctx context.Context, messageID string, maxBytes int64) (transcription.Audio, error) {
+	media, err := c.DownloadMedia(ctx, messageID, maxBytes)
+	if err != nil {
+		return transcription.Audio{}, err
+	}
+	if !strings.HasPrefix(strings.ToLower(media.MIMEType), "audio/") {
+		return transcription.Audio{}, fmt.Errorf("UAZAPI returned non-audio media")
+	}
+	return transcription.Audio{Data: media.Data, MIMEType: media.MIMEType, FileName: audioFileName(media.MIMEType)}, nil
 }
 
 func audioFileName(mediaType string) string {

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/leofelipet/contexta/internal/activity"
 	"github.com/leofelipet/contexta/internal/memories"
+	"github.com/leofelipet/contexta/internal/messages"
 	"github.com/leofelipet/contexta/internal/providers/whatsapp/uazapi"
+	"github.com/leofelipet/contexta/internal/storage/postgres"
 	"github.com/leofelipet/contexta/internal/whatsappsend"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,6 +26,14 @@ type activityStore struct {
 	fakeStore
 	mu      sync.Mutex
 	records []activity.Record
+	message messages.Message // returned by GetMessage; zero means not found
+}
+
+func (s *activityStore) GetMessage(_ context.Context, id string) (messages.Message, error) {
+	if s.message.ID == "" || s.message.ID != id {
+		return messages.Message{}, postgres.ErrNotFound
+	}
+	return s.message, nil
 }
 
 func (s *activityStore) RecordActivity(_ context.Context, record activity.Record) error {
@@ -61,6 +72,9 @@ type recordingWhatsAppSender struct {
 	media    uazapi.Media
 	pix      uazapi.Pix
 	err      error
+
+	downloadID string
+	download   uazapi.MediaDownload
 }
 
 func (s *recordingWhatsAppSender) record() (uazapi.SendTextResult, error) {
@@ -90,6 +104,13 @@ func (s *recordingWhatsAppSender) SendPix(_ context.Context, pix uazapi.Pix) (ua
 	defer s.mu.Unlock()
 	s.pix = pix
 	return s.record()
+}
+
+func (s *recordingWhatsAppSender) DownloadMedia(_ context.Context, id string, _ int64) (uazapi.MediaDownload, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.downloadID = id
+	return s.download, s.err
 }
 
 func connectWhatsApp(t *testing.T, store *activityStore, sender *recordingWhatsAppSender) *mcp.ClientSession {
@@ -279,5 +300,39 @@ func TestSendErrorDetailHidesInstanceURL(t *testing.T) {
 	err := &url.Error{Op: "Post", URL: "https://minha-instancia.uazapi.com/send/media", Err: errors.New("connection reset by peer")}
 	if got := sendErrorDetail(err); got != "UAZAPI request failed: connection reset by peer" {
 		t.Fatalf("detail = %q", got)
+	}
+}
+
+func TestMCPDownloadWhatsAppMedia(t *testing.T) {
+	t.Parallel()
+	store := &activityStore{message: messages.Message{ID: "m1", ProviderMessageID: "wa-1"}}
+	sender := &recordingWhatsAppSender{download: uazapi.MediaDownload{Data: []byte("%PDF"), MIMEType: "application/pdf", FileName: "a.pdf"}}
+	session := connectWhatsApp(t, store, sender)
+
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "download_whatsapp_media" && !tool.Annotations.ReadOnlyHint {
+			t.Fatal("download_whatsapp_media must be read-only")
+		}
+	}
+
+	result := callWhatsAppTool(t, session, "download_whatsapp_media", map[string]any{"message_id": "m1"})
+	if result.IsError || sender.downloadID != "wa-1" {
+		t.Fatalf("result = %#v, downloadID = %q", result, sender.downloadID)
+	}
+	output, _ := result.StructuredContent.(map[string]any)
+	if output["content"] != base64.StdEncoding.EncodeToString([]byte("%PDF")) || output["mime_type"] != "application/pdf" || output["file_name"] != "a.pdf" {
+		t.Fatalf("output = %#v", output)
+	}
+
+	sender.err = uazapi.ErrMediaTooLarge
+	if result := callWhatsAppTool(t, session, "download_whatsapp_media", map[string]any{"message_id": "m1"}); !result.IsError {
+		t.Fatal("oversized media was not an error")
+	}
+	if result := callWhatsAppTool(t, session, "download_whatsapp_media", map[string]any{"message_id": "missing"}); !result.IsError {
+		t.Fatal("unknown message was not an error")
 	}
 }

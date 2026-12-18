@@ -66,6 +66,10 @@ func (fakeStore) CountUnreadMessages(_ context.Context, params messages.UnreadCo
 	return messages.UnreadCount{Total: 3, Timezone: params.Timezone, Months: []messages.UnreadMonthCount{{Month: "2026-07", Count: 3}}}, nil
 }
 
+func (fakeStore) GetMessage(context.Context, string) (messages.Message, error) {
+	return messages.Message{}, postgres.ErrNotFound
+}
+
 func (fakeStore) GetMessagesAround(context.Context, string, int, int) (messages.Around, error) {
 	return messages.Around{}, nil
 }

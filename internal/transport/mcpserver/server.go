@@ -38,6 +38,7 @@ type Store interface {
 	AcknowledgeMessages(context.Context, string, []string) (int, error)
 	AcknowledgeMessagesBulk(context.Context, messages.BulkAcknowledgeParams) (messages.BulkAcknowledgeResult, error)
 	CountUnreadMessages(context.Context, messages.UnreadCountParams) (messages.UnreadCount, error)
+	GetMessage(context.Context, string) (messages.Message, error)
 	GetMessagesAround(context.Context, string, int, int) (messages.Around, error)
 	ListDenylist(context.Context, denylist.ListParams) (denylist.Page, error)
 	AddDenylistEntry(context.Context, denylist.AddParams) (denylist.Entry, error)

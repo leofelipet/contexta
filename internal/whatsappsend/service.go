@@ -44,6 +44,7 @@ type Sender interface {
 	SendText(ctx context.Context, number, text, mentions string) (uazapi.SendTextResult, error)
 	SendMedia(ctx context.Context, media uazapi.Media) (uazapi.SendTextResult, error)
 	SendPix(ctx context.Context, pix uazapi.Pix) (uazapi.SendTextResult, error)
+	DownloadMedia(ctx context.Context, providerMessageID string, maxBytes int64) (uazapi.MediaDownload, error)
 }
 
 type Result struct {
@@ -151,6 +152,11 @@ func ValidateText(text string) error {
 		return fmt.Errorf("%w: text must not contain {{", ErrInvalidText)
 	}
 	return nil
+}
+
+// Download fetches the file of a received WhatsApp message by its provider message ID.
+func (s *Service) Download(ctx context.Context, providerMessageID string, maxBytes int64) (uazapi.MediaDownload, error) {
+	return s.sender.DownloadMedia(ctx, providerMessageID, maxBytes)
 }
 
 // Send validates and delivers text unchanged; Result.RecipientJID is set even on sender failure.
